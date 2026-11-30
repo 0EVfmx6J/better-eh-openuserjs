@@ -4,6 +4,7 @@
 // @namespace          better-eh
 // @version            1.6.2
 // @license            MIT
+// @homepageURL        https://github.com/0EVfmx6J/better-eh
 // @description        A gallery browser for E-Hentai, ExHentai and nHentai on desktop and iOS
 // @description:zh-CN  适用于桌面 Tampermonkey 和 iOS Userscripts 的 E-Hentai、ExHentai 和 nHentai 画廊浏览器。
 // @match              *://e-hentai.org/*
