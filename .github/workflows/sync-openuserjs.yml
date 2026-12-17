@@ -1,0 +1,91 @@
+name: Sync Better EH to OpenUserJS
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openuserjs
+
+jobs:
+  sync:
+    if: github.repository == '0EVfmx6J/better-eh-openuserjs' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Verify the latest stable release and sync the userscript
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = 'repos/0EVfmx6J/better-eh/releases'
+          script = Path('better-eh.user.js')
+          limit = 1024 * 1024
+
+          def latest():
+              release = json.loads(subprocess.check_output(['gh', 'api', f'{source}/latest']))
+              tag = release['tag_name']
+              if release['draft'] or release['prerelease'] or not re.fullmatch(r'v?\d+\.\d+\.\d+', tag):
+                  raise ValueError('Expected a stable Better EH release')
+              asset = next((a for a in release['assets'] if a['name'] == script.name), None)
+              if not asset or asset['state'] != 'uploaded':
+                  raise RuntimeError(f'{tag} is missing {script.name}. The next scheduled run will retry.')
+              if not 0 < asset['size'] <= limit or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest') or ''):
+                  raise ValueError('Invalid release asset size or SHA-256 metadata')
+              return tag, asset['id'], asset['size'], asset['digest']
+
+          def version(data):
+              header, end, _ = data.partition(b'// ==/UserScript==')
+              match = re.search(rb'^//[ \t]+@version[ \t]+(\d+\.\d+\.\d+)\s*$', header, re.M)
+              if not header.startswith(b'// ==UserScript==') or not end or not match:
+                  raise ValueError('Invalid userscript header')
+              return match[1].decode('ascii')
+
+          def digest(data):
+              return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+          release = latest()
+          tag, asset_id, size, expected = release
+          current = script.read_bytes()
+          installed = version(current)
+          target = tag.removeprefix('v')
+          if tuple(map(int, target.split('.'))) < tuple(map(int, installed.split('.'))):
+              raise ValueError(f'Refusing to downgrade {installed} to {target}')
+
+          # 定时检查只下载变化的附件，手动运行时还会验证下载和推送权限。
+          if os.environ['GITHUB_EVENT_NAME'] == 'schedule' and installed == target and digest(current) == expected:
+              print(f'{tag} already synced. SHA-256 matches the release.')
+              raise SystemExit(0)
+
+          data = subprocess.check_output(['gh', 'api', f'{source}/assets/{asset_id}', '-H', 'Accept: application/octet-stream'])
+          if len(data) != size or digest(data) != expected or version(data) != target:
+              raise ValueError(f'{tag} asset verification failed')
+          print(f'Verified {script.name} {tag} ({size} bytes, {expected})', flush=True)
+          if data == current:
+              subprocess.run(['git', 'push', '--dry-run', 'origin', 'HEAD:refs/heads/main'], check=True)
+              print('Mirror is up to date.')
+              raise SystemExit(0)
+
+          if latest() != release:
+              raise RuntimeError('Release changed during download. The next scheduled run will retry.')
+          # OpenUserJS 根据 main 分支推送中修改的脚本文件触发更新。
+          script.write_bytes(data)
+          subprocess.run(['git', '-c', 'user.name=github-actions[bot]',
+                          '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+                          'commit', '-m', f'Publish Better EH {tag}', '--', script.name], check=True)
+          subprocess.run(['git', 'push', 'origin', 'HEAD:refs/heads/main'], check=True)
